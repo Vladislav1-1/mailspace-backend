@@ -4,6 +4,8 @@ const express = require('express');
 const cors = require('cors');
 const mongoose = require('mongoose');
 const { Server } = require('socket.io');
+const fs = require('fs');
+const path = require('path');
 
 const { sequelize } = require('./models');
 const ChatMessage = require('./models/ChatMessage');
@@ -37,8 +39,15 @@ sequelize.sync({ alter: true })
   .then(() => console.log('PostgreSQL synchronized successfully'))
   .catch((err) => console.error('PostgreSQL sync error:', err));
 
+const logsDir = path.join(__dirname, 'logs');
+if (!fs.existsSync(logsDir)) {
+  fs.mkdirSync(logsDir, { recursive: true });
+}
+
 app.use((req, res, next) => {
-  console.log(`[${new Date().toLocaleTimeString()}] ${req.method} ${req.url}`);
+  const logLine = `[${new Date().toISOString()}] ${req.method} ${req.url}\n`;
+  console.log(logLine.trim());
+  fs.appendFile(path.join(logsDir, 'server.log'), logLine, () => {});
   next();
 });
 
@@ -48,6 +57,10 @@ app.get('/', (req, res) => {
     databases: ['PostgreSQL', 'MongoDB'],
     realtime: 'Socket.IO enabled'
   });
+});
+
+app.get('/health', (req, res) => {
+  res.status(200).json({ status: 'ok', uptime: process.uptime() });
 });
 
 app.use('/api/campaigns', campaignRoutes);
