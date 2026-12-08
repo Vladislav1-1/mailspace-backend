@@ -1,7 +1,8 @@
 const bcrypt = require('bcrypt');
 const jwt = require('jsonwebtoken');
 const { Op } = require('sequelize');
-const { User } = require('../models');
+const { User, VerificationCode } = require('../models');
+const { sendVerificationEmail } = require('../services/mailer');
 
 const ADMIN_KEY = process.env.ADMIN_SECRET_KEY || 'mailspace_admin_2026';
 
@@ -14,19 +15,19 @@ const getAuthStatus = async (req, res, next) => {
   }
 };
 
-const register = async (req, res, next) => {
+const sendRegistrationCode = async (req, res, next) => {
   try {
     const { username, email, password, role, adminKey } = req.body;
 
-    if (!username || !username.trim() || !email || !password) {
-      return res.status(400).json({ error: 'Ошибка валидации', message: 'Имя пользователя, email и пароль обязательны' });
+    if (!username || !username.trim() || !email || !email.trim() || !password) {
+      return res.status(400).json({ error: 'Ошибка валидации', message: 'Заполните никнейм, email и пароль' });
     }
 
     const cleanUsername = username.trim();
-    const cleanEmail = email.trim();
+    const cleanEmail = email.trim().toLowerCase();
 
     if (cleanUsername.length < 2 || cleanUsername.length > 30) {
-      return res.status(400).json({ error: 'Ошибка валидации', message: 'Имя пользователя должно быть от 2 до 30 символов' });
+      return res.status(400).json({ error: 'Ошибка валидации', message: 'Никнейм должен быть от 2 до 30 символов' });
     }
 
     const existingUser = await User.findOne({
@@ -52,17 +53,89 @@ const register = async (req, res, next) => {
     }
 
     const passwordHash = await bcrypt.hash(password, 10);
+    const code = Math.floor(100000 + Math.random() * 900000).toString();
+    const expiresAt = new Date(Date.now() + 15 * 60 * 1000);
 
-    const newUser = await User.create({
+    const pendingPayload = JSON.stringify({
       username: cleanUsername,
       email: cleanEmail,
       passwordHash,
       role: assignedRole
     });
 
+    await VerificationCode.destroy({ where: { email: cleanEmail } });
+    await VerificationCode.create({
+      email: cleanEmail,
+      code,
+      payload: pendingPayload,
+      expiresAt
+    });
+
+    try {
+      await sendVerificationEmail(cleanEmail, code);
+    } catch (mailError) {
+      return res.status(500).json({
+        error: 'Почтовая служба недоступна',
+        message: 'Не удалось доставить письмо с кодом. Проверьте запуск Mailpit.'
+      });
+    }
+
+    res.status(200).json({
+      message: 'Код подтверждения отправлен на вашу почту',
+      email: cleanEmail
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+const verifyCodeAndRegister = async (req, res, next) => {
+  try {
+    const { email, code } = req.body;
+
+    if (!email || !code) {
+      return res.status(400).json({ error: 'Ошибка валидации', message: 'Укажите email и 6-значный код' });
+    }
+
+    const cleanEmail = email.trim().toLowerCase();
+    const cleanCode = code.toString().trim();
+
+    const record = await VerificationCode.findOne({
+      where: {
+        email: cleanEmail,
+        code: cleanCode
+      }
+    });
+
+    if (!record) {
+      return res.status(400).json({ error: 'Неверный код', message: 'Введен неверный код подтверждения' });
+    }
+
+    if (new Date() > new Date(record.expiresAt)) {
+      await record.destroy();
+      return res.status(400).json({ error: 'Код просрочен', message: 'Срок действия кода истек. Запросите новый.' });
+    }
+
+    const userData = JSON.parse(record.payload);
+
+    const newUser = await User.create({
+      username: userData.username,
+      email: userData.email,
+      passwordHash: userData.passwordHash,
+      role: userData.role
+    });
+
+    await record.destroy();
+
+    const token = jwt.sign(
+      { id: newUser.id, username: newUser.username, email: newUser.email, role: newUser.role },
+      process.env.JWT_SECRET,
+      { expiresIn: '1h' }
+    );
+
     res.status(201).json({
-      message: 'Пользователь успешно зарегистрирован',
-      data: { id: newUser.id, username: newUser.username, email: newUser.email, role: newUser.role }
+      message: 'Регистрация успешно подтверждена',
+      token
     });
   } catch (error) {
     next(error);
@@ -80,7 +153,7 @@ const login = async (req, res, next) => {
 
     const user = await User.findOne({
       where: {
-        [Op.or]: [{ email: identifier }, { username: identifier }]
+        [Op.or]: [{ email: identifier.toLowerCase() }, { username: identifier }]
       }
     });
 
@@ -138,4 +211,10 @@ const getProfile = async (req, res, next) => {
   }
 };
 
-module.exports = { getAuthStatus, register, login, getProfile };
+module.exports = {
+  getAuthStatus,
+  sendRegistrationCode,
+  verifyCodeAndRegister,
+  login,
+  getProfile
+};

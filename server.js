@@ -6,12 +6,17 @@ const mongoose = require('mongoose');
 const { Server } = require('socket.io');
 const fs = require('fs');
 const path = require('path');
+const { Op } = require('sequelize');
 
-const { sequelize } = require('./models');
+const { sequelize, Template, Campaign } = require('./models');
 const ChatMessage = require('./models/ChatMessage');
 const ChatRoom = require('./models/ChatRoom');
+const { dispatchCampaignEmails } = require('./controllers/campaignController');
+
 const campaignRoutes = require('./routes/campaignRoutes');
 const authRoutes = require('./routes/authRoutes');
+const templateRoutes = require('./routes/templateRoutes');
+const subscriberRoutes = require('./routes/subscriberRoutes');
 const campaignMongoRoutes = require('./routes/campaignMongoRoutes');
 const chatRoomRoutes = require('./routes/chatRoomRoutes');
 
@@ -21,23 +26,113 @@ const io = new Server(server, {
   cors: {
     origin: '*',
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE']
-  }
+  },
+  pingInterval: 5000,
+  pingTimeout: 5000
 });
 
 app.set('io', io);
 
+const getOnlineCount = () => {
+  const uniqueUsers = new Set();
+  for (const [, s] of io.sockets.sockets) {
+    if (s.username) {
+      uniqueUsers.add(s.username);
+    }
+  }
+  return uniqueUsers.size;
+};
+
+const seedSystemTemplates = async () => {
+  const defaults = [
+    {
+      slug: 'default_template',
+      title: 'Стандартный шаблон',
+      category: 'general',
+      htmlContent: '<div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 10px; background: #ffffff;"><h2 style="color: #1e293b; margin-bottom: 12px;">{{title}}</h2><p style="color: #475569; font-size: 15px; line-height: 1.6;">{{subject}}</p><hr style="border: none; border-top: 1px solid #e2e8f0; margin: 20px 0;" /><p style="font-size: 12px; color: #94a3b8;">Отправлено через платформу MailSpace</p></div>',
+      isPublic: true,
+      isSystem: true,
+      authorEmail: 'system@mailspace.com'
+    },
+    {
+      slug: 'promo_sale',
+      title: 'Рекламная распродажа',
+      category: 'marketing',
+      htmlContent: '<div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; background: #eef2ff; padding: 24px; border-radius: 12px;"><div style="background: #4338ca; color: #ffffff; padding: 20px; border-radius: 8px; text-align: center;"><h1 style="margin: 0; font-size: 24px;">{{title}}</h1></div><div style="background: #ffffff; padding: 20px; border-radius: 8px; margin-top: 16px;"><p style="font-size: 16px; color: #0f172a; line-height: 1.5;">{{subject}}</p><div style="text-align: center; margin-top: 20px;"><span style="display: inline-block; background: #4338ca; color: #ffffff; padding: 12px 24px; border-radius: 6px; font-weight: bold;">Воспользоваться предложением</span></div></div></div>',
+      isPublic: true,
+      isSystem: true,
+      authorEmail: 'system@mailspace.com'
+    },
+    {
+      slug: 'digest_news',
+      title: 'Новостной дайджест',
+      category: 'digest',
+      htmlContent: '<div style="font-family: Georgia, serif; max-width: 600px; margin: 0 auto; padding: 24px; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 8px;"><span style="font-size: 11px; text-transform: uppercase; color: #4338ca; font-weight: bold;">Еженедельный выпуск</span><h1 style="color: #0f172a; margin: 8px 0 16px;">{{title}}</h1><p style="font-size: 15px; color: #334155; line-height: 1.7;">{{subject}}</p></div>',
+      isPublic: true,
+      isSystem: true,
+      authorEmail: 'system@mailspace.com'
+    },
+    {
+      slug: 'survey_feedback',
+      title: 'Опрос клиентов',
+      category: 'survey',
+      htmlContent: '<div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 24px; border: 2px solid #10b981; border-radius: 12px; background: #ffffff;"><h2 style="color: #047857; margin-top: 0;">{{title}}</h2><p style="color: #334155; font-size: 15px;">{{subject}}</p><p style="background: #ecfdf5; padding: 12px; border-radius: 6px; color: #065f46; font-size: 13px;">Ваше мнение помогает сделать наш сервис лучше!</p></div>',
+      isPublic: true,
+      isSystem: true,
+      authorEmail: 'system@mailspace.com'
+    },
+    {
+      slug: 'service_notice',
+      title: 'Сервисное оповещение',
+      category: 'service',
+      htmlContent: '<div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 24px; border-left: 4px solid #dc2626; background: #fef2f2; border-radius: 6px;"><h2 style="color: #991b1b; margin-top: 0;">{{title}}</h2><p style="color: #7f1d1d; font-size: 14px; line-height: 1.6;">{{subject}}</p></div>',
+      isPublic: true,
+      isSystem: true,
+      authorEmail: 'system@mailspace.com'
+    }
+  ];
+
+  for (const item of defaults) {
+    const exists = await Template.findOne({ where: { slug: item.slug } });
+    if (!exists) {
+      await Template.create(item);
+    }
+  }
+};
+
 const PORT = process.env.PORT || 3000;
 
 app.use(cors());
-app.use(express.json());
+app.use(express.json({ limit: '5mb' }));
 
 mongoose.connect(process.env.MONGO_URI || 'mongodb://127.0.0.1:27017/mailspace_mongo')
   .then(() => console.log('MongoDB connected successfully'))
   .catch((err) => console.error('MongoDB connection error:', err));
 
 sequelize.sync({ alter: true })
-  .then(() => console.log('PostgreSQL synchronized successfully'))
+  .then(async () => {
+    console.log('PostgreSQL synchronized successfully');
+    await seedSystemTemplates();
+  })
   .catch((err) => console.error('PostgreSQL sync error:', err));
+
+setInterval(async () => {
+  try {
+    const scheduled = await Campaign.findAll({
+      where: {
+        status: 'scheduled',
+        scheduledDate: { [Op.ne]: null }
+      }
+    });
+    const now = new Date();
+    for (const camp of scheduled) {
+      const schedTime = new Date(camp.scheduledDate);
+      if (!isNaN(schedTime.getTime()) && schedTime <= now) {
+        await dispatchCampaignEmails(camp, io);
+      }
+    }
+  } catch {}
+}, 15000);
 
 const logsDir = path.join(__dirname, 'logs');
 if (!fs.existsSync(logsDir)) {
@@ -55,7 +150,8 @@ app.get('/', (req, res) => {
   res.json({
     project: 'MailSpace Backend',
     databases: ['PostgreSQL', 'MongoDB'],
-    realtime: 'Socket.IO enabled'
+    realtime: 'Socket.IO enabled',
+    modules: ['Campaigns', 'Templates', 'Subscribers', 'SupportChat']
   });
 });
 
@@ -63,8 +159,10 @@ app.get('/health', (req, res) => {
   res.status(200).json({ status: 'ok', uptime: process.uptime() });
 });
 
-app.use('/api/campaigns', campaignRoutes);
 app.use('/auth', authRoutes);
+app.use('/api/campaigns', campaignRoutes);
+app.use('/api/templates', templateRoutes);
+app.use('/api/subscribers', subscriberRoutes);
 app.use('/api/mongo/campaigns', campaignMongoRoutes);
 app.use('/api/chat-rooms', chatRoomRoutes);
 
@@ -74,8 +172,7 @@ io.on('connection', (socket) => {
   socket.username = username;
   socket.userRole = userRole;
 
-  console.log(`Подключился: ${socket.username} (${socket.id})`);
-  io.emit('online_count', io.sockets.sockets.size);
+  io.emit('online_count', getOnlineCount());
 
   socket.on('join_room', async (roomSlug) => {
     const roomDoc = await ChatRoom.findOne({ slug: roomSlug });
@@ -91,7 +188,7 @@ io.on('connection', (socket) => {
       socket.emit('chat_history', []);
     }
 
-    socket.emit('online_count', io.sockets.sockets.size);
+    socket.emit('online_count', getOnlineCount());
 
     if (socket.currentRoom === roomSlug) {
       return;
@@ -175,8 +272,7 @@ io.on('connection', (socket) => {
   });
 
   socket.on('disconnect', () => {
-    console.log(`Отключился: ${socket.username} (${socket.id})`);
-    io.emit('online_count', io.sockets.sockets.size);
+    io.emit('online_count', getOnlineCount());
     if (socket.currentRoom) {
       socket.to(socket.currentRoom).emit('system_message', {
         text: `${socket.username} вышел(ла) из сети`
