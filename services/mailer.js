@@ -3,7 +3,7 @@ const nodemailer = require('nodemailer');
 const transportConfig = {
   pool: true,
   maxConnections: 1,
-  rateDelta: 2500,
+  rateDelta: 11000,
   rateLimit: 1,
   host: process.env.SMTP_HOST || '127.0.0.1',
   port: Number(process.env.SMTP_PORT) || 1025,
