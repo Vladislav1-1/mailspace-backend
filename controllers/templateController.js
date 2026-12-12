@@ -39,7 +39,24 @@ const getAllTemplates = async (req, res, next) => {
       order: [['isSystem', 'DESC'], ['createdAt', 'DESC']]
     });
 
-    res.status(200).json({ data: templates });
+    const sanitized = templates.map((t) => {
+      const obj = t.toJSON();
+      const isOwner = user && obj.authorEmail === user.email;
+      return {
+        id: obj.id,
+        slug: obj.slug,
+        title: obj.title,
+        category: obj.category,
+        htmlContent: obj.htmlContent,
+        isPublic: obj.isPublic,
+        isSystem: obj.isSystem,
+        authorName: obj.authorName || (obj.isSystem ? 'MailSpace' : 'Пользователь'),
+        isMine: Boolean(isOwner),
+        createdAt: obj.createdAt
+      };
+    });
+
+    res.status(200).json({ data: sanitized });
   } catch (error) {
     next(error);
   }
@@ -53,12 +70,15 @@ const createTemplate = async (req, res, next) => {
       return res.status(400).json({ error: 'Ошибка валидации', message: 'Название и HTML-код шаблона обязательны' });
     }
 
+    const authorName = req.user.username || req.user.email.split('@')[0];
+
     const newTemplate = await Template.create({
       title: title.trim(),
       category: category || 'marketing',
       htmlContent,
       isPublic: Boolean(isPublic),
       isSystem: false,
+      authorName,
       authorEmail: req.user.email
     });
 

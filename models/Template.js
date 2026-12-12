@@ -30,6 +30,10 @@ module.exports = (sequelize, DataTypes) => {
       type: DataTypes.BOOLEAN,
       defaultValue: false
     },
+    authorName: {
+      type: DataTypes.STRING,
+      allowNull: true
+    },
     authorEmail: {
       type: DataTypes.STRING,
       allowNull: false

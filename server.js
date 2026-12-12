@@ -112,6 +112,9 @@ mongoose.connect(process.env.MONGO_URI || 'mongodb://127.0.0.1:27017/mailspace_m
 sequelize.sync({ alter: true })
   .then(async () => {
     console.log('PostgreSQL synchronized successfully');
+    try {
+      await sequelize.query('ALTER TABLE "Subscribers" DROP CONSTRAINT IF EXISTS "Subscribers_email_key";');
+    } catch {}
     await seedSystemTemplates();
   })
   .catch((err) => console.error('PostgreSQL sync error:', err));

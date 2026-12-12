@@ -1,13 +1,22 @@
 const nodemailer = require('nodemailer');
 
-const transporter = nodemailer.createTransport({
+const transportConfig = {
   host: process.env.SMTP_HOST || '127.0.0.1',
   port: Number(process.env.SMTP_PORT) || 1025,
   secure: false,
   tls: {
     rejectUnauthorized: false
   }
-});
+};
+
+if (process.env.SMTP_USER && process.env.SMTP_PASS) {
+  transportConfig.auth = {
+    user: process.env.SMTP_USER,
+    pass: process.env.SMTP_PASS
+  };
+}
+
+const transporter = nodemailer.createTransport(transportConfig);
 
 const sendVerificationEmail = async (email, code) => {
   const mailOptions = {
@@ -26,7 +35,7 @@ const sendVerificationEmail = async (email, code) => {
             ${code}
           </span>
         </div>
-        <p style="font-size: 12px; color: #94a3b8; text-align: center;">Код действителен в течение 15 минут. Если вы не запрашивали регистрацию, проигнорируйте это письмо.</p>
+        <p style="font-size: 12px; color: #94a3b8; text-align: center;">Код действителен в течение 15 минут.</p>
       </div>
     `
   };

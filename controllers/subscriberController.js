@@ -1,14 +1,23 @@
 const { Subscriber } = require('../models');
 
+const normalizeTag = (val) => {
+  const s = (val || '').toString().trim().toLowerCase();
+  if (s === 'vip' || s.includes('vip')) return 'vip';
+  if (s === 'newsletter' || s.includes('новост')) return 'newsletter';
+  if (s === 'partners' || s.includes('партн')) return 'partners';
+  return 'clients';
+};
+
+const normalizeStatus = (val) => {
+  const s = (val || '').toString().trim().toLowerCase();
+  if (s === 'unsubscribed' || s.includes('отпис')) return 'unsubscribed';
+  return 'active';
+};
+
 const getAllSubscribers = async (req, res, next) => {
   try {
-    let whereClause = {};
-    if (req.user.role !== 'admin') {
-      whereClause.authorEmail = req.user.email;
-    }
-
     const subscribers = await Subscriber.findAll({
-      where: whereClause,
+      where: { authorEmail: req.user.email },
       order: [['createdAt', 'DESC']]
     });
 
@@ -37,8 +46,8 @@ const createSubscriber = async (req, res, next) => {
     const newSub = await Subscriber.create({
       name: name.trim(),
       email: cleanEmail,
-      tag: tag || 'clients',
-      status: status || 'active',
+      tag: normalizeTag(tag),
+      status: normalizeStatus(status),
       authorEmail: req.user.email
     });
 
@@ -70,9 +79,8 @@ const bulkImportSubscribers = async (req, res, next) => {
       }
 
       const name = rawName || rawEmail.split('@')[0];
-      const tag = (row.tag || 'clients').toString().trim().toLowerCase();
-      const rawStatus = (row.status || 'active').toString().trim().toLowerCase();
-      const status = (rawStatus === 'unsubscribed' || rawStatus === 'отписан') ? 'unsubscribed' : 'active';
+      const tag = normalizeTag(row.tag);
+      const status = normalizeStatus(row.status);
 
       const existing = await Subscriber.findOne({
         where: { email: rawEmail, authorEmail: req.user.email }
@@ -98,14 +106,14 @@ const bulkImportSubscribers = async (req, res, next) => {
       stats: { added, updated, skipped }
     });
   } catch (error) {
-    next(error);
+    res.status(400).json({ error: 'Ошибка импорта', message: error.message });
   }
 };
 
 const bulkDeleteSubscribers = async (req, res, next) => {
   try {
     const { ids, onlyUnsubscribed } = req.body;
-    const baseWhere = req.user.role === 'admin' ? {} : { authorEmail: req.user.email };
+    const baseWhere = { authorEmail: req.user.email };
 
     if (onlyUnsubscribed) {
       const count = await Subscriber.destroy({
@@ -137,15 +145,15 @@ const updateSubscriber = async (req, res, next) => {
       return res.status(404).json({ error: 'Не найдено', message: 'Подписчик не найден' });
     }
 
-    if (req.user.role !== 'admin' && sub.authorEmail !== req.user.email) {
+    if (sub.authorEmail !== req.user.email) {
       return res.status(403).json({ error: 'Доступ запрещен' });
     }
 
     await sub.update({
       name: name ? name.trim() : sub.name,
       email: email ? email.trim().toLowerCase() : sub.email,
-      tag: tag || sub.tag,
-      status: status || sub.status
+      tag: tag ? normalizeTag(tag) : sub.tag,
+      status: status ? normalizeStatus(status) : sub.status
     });
 
     res.status(200).json({ message: 'Данные подписчика обновлены', data: sub });
@@ -163,7 +171,7 @@ const deleteSubscriber = async (req, res, next) => {
       return res.status(404).json({ error: 'Не найдено', message: 'Подписчик не найден' });
     }
 
-    if (req.user.role !== 'admin' && sub.authorEmail !== req.user.email) {
+    if (sub.authorEmail !== req.user.email) {
       return res.status(403).json({ error: 'Доступ запрещен' });
     }
 
