@@ -1,4 +1,5 @@
 require('dotenv').config();
+const helmet = require('helmet');
 const http = require('http');
 const express = require('express');
 const cors = require('cors');
@@ -102,6 +103,7 @@ const seedSystemTemplates = async () => {
 
 const PORT = process.env.PORT || 3000;
 
+app.use(helmet({ crossOriginResourcePolicy: false }));
 app.use(cors());
 app.use(express.json({ limit: '5mb' }));
 
